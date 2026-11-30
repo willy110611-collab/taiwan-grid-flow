@@ -1,5 +1,6 @@
 // ─────────────────────────────────────────────────────────────
-//  台灣脈動 — Cloudflare Worker 中繼站 v8.15
+//  台灣脈動 — Cloudflare Worker 中繼站 v8.16
+//  v8.16：LINE 通知降頻：資料停更同類 24 小時一則（原 6 小時）、健康檢查失敗（site／data 共用）24 小時一則（原各 3 小時）
 //  v8.15：知識題新題通知（App 通知 quiz，未設定視為開）：每週一、週四 07:00 發一次（KV 日期:pquiz），附本季第一名；點了打開知識題
 //  v8.14：知識題暱稱只能免費改一次（之後要改請聯絡管理者；管理者在 LINE 傳「改名 舊暱稱→新暱稱」）、暱稱不可重複；
 //         補答規則：這一期隨時可答、上一期可補答（每季 3 次）、更早已截止；第一次加入的那一期可補答本季之前所有期
@@ -62,7 +63,7 @@ const TP = 'https://www.taipower.com.tw/d006/loadGraph/loadGraph/data/';
 const TP_FILES = new Set(['genary.json', 'genloadareaperc.csv', 'loadpara.json', 'loadfueltype.csv', 'loadfueltype_1.csv', 'loadareas.csv']);
 const FORECAST = 'https://service.taipower.com.tw/data/opendata/apply/file/d006014/001.csv';
 const MOENV = 'https://data.moenv.gov.tw/api/v2/';
-const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'X-Relay-Version': '8.15' }; // 版本標頭：部署後可確認實際在跑的是哪一版
+const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'X-Relay-Version': '8.16' }; // 版本標頭：部署後可確認實際在跑的是哪一版
 const UA = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
   Referer: 'https://www.taipower.com.tw/d006/loadGraph/loadGraph/genshx_.html',
@@ -620,7 +621,7 @@ async function watchdog(env) {
     }
     const flag = await env.NOTIFY.get(`watch:${k}`);
     if (hit && !flag) {
-      if (await send(env, [env.LINE_TO], `⚠ 台灣脈動 資料停更：${hit[1]}`)) await env.NOTIFY.put(`watch:${k}`, '1', { expirationTtl: 6 * 3600 });
+      if (await send(env, [env.LINE_TO], `⚠ 台灣脈動 資料停更：${hit[1]}`)) await env.NOTIFY.put(`watch:${k}`, '1', { expirationTtl: 24 * 3600 }); // v8.16：24 小時一則
     } else if (!hit && flag) {
       await send(env, [env.LINE_TO], `✅ 台灣脈動：${{ grid: '台電機組資料', aqi: '環境部空品', format: '台電資料格式' }[k]}已恢復正常`);
       await env.NOTIFY.delete(`watch:${k}`);
@@ -866,9 +867,9 @@ async function alertRoute(url, env) {
   const type = url.searchParams.get('type');
   const res = (s) => new Response(s, { headers: { ...CORS, 'Content-Type': 'text/plain; charset=utf-8' } });
   if (!ALERTS[type] || !env.NOTIFY || !env.LINE_TOKEN || !env.LINE_TO) return res('ignored');
-  const flag = `alert:${type}`;
+  const flag = type === 'maint' ? 'alert:maint' : 'alert:health'; // v8.16：site／data 共用，24 小時一則
   if (await env.NOTIFY.get(flag)) return res('throttled');
-  if (await send(env, [env.LINE_TO], ALERTS[type])) await env.NOTIFY.put(flag, '1', { expirationTtl: 3 * 3600 });
+  if (await send(env, [env.LINE_TO], ALERTS[type])) await env.NOTIFY.put(flag, '1', { expirationTtl: 24 * 3600 });
   return res('sent');
 }
 
