@@ -1,5 +1,6 @@
 // ─────────────────────────────────────────────────────────────
-//  台灣脈動 — Cloudflare Worker 中繼站 v8.16
+//  台灣脈動 — Cloudflare Worker 中繼站 v8.17
+//  v8.17：台電 2026-11-27 起擋海外／Cloudflare → 設定 TW_PROXY（台灣 Cloud Run 代抓站網址）與 TW_PROXY_KEY 後，排程每 10 分鐘經代抓站一次抓 7 份即時資料存 KV tw:all，網頁請求從 KV 給；開放資料經代抓站單檔轉送。沒設定時照舊直連
 //  v8.16：LINE 通知降頻：資料停更同類 24 小時一則（原 6 小時）、健康檢查失敗（site／data 共用）24 小時一則（原各 3 小時）
 //  v8.15：知識題新題通知（App 通知 quiz，未設定視為開）：每週一、週四 07:00 發一次（KV 日期:pquiz），附本季第一名；點了打開知識題
 //  v8.14：知識題暱稱只能免費改一次（之後要改請聯絡管理者；管理者在 LINE 傳「改名 舊暱稱→新暱稱」）、暱稱不可重複；
@@ -63,7 +64,7 @@ const TP = 'https://www.taipower.com.tw/d006/loadGraph/loadGraph/data/';
 const TP_FILES = new Set(['genary.json', 'genloadareaperc.csv', 'loadpara.json', 'loadfueltype.csv', 'loadfueltype_1.csv', 'loadareas.csv']);
 const FORECAST = 'https://service.taipower.com.tw/data/opendata/apply/file/d006014/001.csv';
 const MOENV = 'https://data.moenv.gov.tw/api/v2/';
-const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'X-Relay-Version': '8.16' }; // 版本標頭：部署後可確認實際在跑的是哪一版
+const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'X-Relay-Version': '8.17' }; // 版本標頭：部署後可確認實際在跑的是哪一版
 const UA = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
   Referer: 'https://www.taipower.com.tw/d006/loadGraph/loadGraph/genshx_.html',
@@ -72,6 +73,7 @@ const UA = {
 
 export default {
   async fetch(req, env, ctx) {
+    ENV = env;
     if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
     const name = new URL(req.url).pathname.replace(/^\/(data\/)?/, '');
     if (req.method === 'POST' && name === 'line') return lineWebhook(req, env, ctx);
@@ -113,7 +115,9 @@ export default {
   //  ・每個測站每天最多一次（早上沒達標、下午才達標 → 下午通知）
   //  ・LINE 當月用量超過上限 80%：只推供電，空品改由 App 通知與「現在」查詢
   async scheduled(event, env, ctx) {
+    ENV = env;
     if (!env.NOTIFY) return;
+    await twRefresh(env).catch((e) => console.log('twRefresh', e.message)); // v8.17：經台灣代抓站更新即時資料
     await watchdog(env); // 資料停更檢查（全天，不受 07–22 限制）
     const hour = new Date(Date.now() + 8 * 3600e3).getUTCHours();
     if (hour === 18) await outageDaily(env).catch(() => {}); // 計畫停電：存檔＋前 3 天／前 1 天提醒（台電 17 時更新）
@@ -532,13 +536,46 @@ function text(s) {
   return new Response(s, { headers: { ...CORS, 'Content-Type': 'text/plain; charset=utf-8' } });
 }
 
+/* v8.17：台灣代抓站（tools/tw-proxy，Cloud Run asia-east1）。ENV 在 fetch／scheduled 開頭設定 */
+let ENV = null;
+const twOn = () => !!(ENV?.TW_PROXY && ENV?.TW_PROXY_KEY);
+/** 抓台電網址：有代抓站就經代抓站，沒有就直連 */
+async function tpFetch(url) {
+  if (twOn() && /^https:\/\/[^/]*taipower\.com\.tw\//.test(url)) return fetch(`${ENV.TW_PROXY}?u=${encodeURIComponent(url)}`, { headers: { 'x-key': ENV.TW_PROXY_KEY } });
+  return fetch(`${url}${url.includes('?') ? '&' : '?'}_=${Date.now()}`, { headers: UA });
+}
+/** 排程：一次抓 7 份即時資料存 KV（每 10 分鐘 1 次寫入、1 次代抓站呼叫） */
+async function twRefresh(env) {
+  if (!twOn() || !env.NOTIFY) return;
+  const r = await fetch(`${env.TW_PROXY}?all=1`, { headers: { 'x-key': env.TW_PROXY_KEY } });
+  if (!r.ok) throw new Error(`代抓站 ${r.status}`);
+  const j = await r.json();
+  if (Object.keys(j.files || {}).length) await env.NOTIFY.put('tw:all', JSON.stringify(j));
+  twMem = null;
+}
+let twMem = null; // { at, j }：同一個 isolate 30 秒內不重讀 KV
+async function twSnapshot() {
+  if (twMem && Date.now() - twMem.at < 30e3) return twMem.j;
+  const j = ENV?.NOTIFY ? JSON.parse((await ENV.NOTIFY.get('tw:all')) || 'null') : null;
+  twMem = { at: Date.now(), j };
+  return j;
+}
+const b64buf = (b) => Uint8Array.from(atob(b), (c) => c.charCodeAt(0)).buffer;
+
 async function upstream(url, name) {
-  const up = await fetch(`${url}${url.includes('?') ? '&' : '?'}_=${Date.now()}`, { headers: UA });
-  if (!up.ok) throw new Error(`來源回應 ${up.status}`);
+  let buf = null;
+  if (twOn() && (url === FORECAST || url === TP + name)) {
+    const j = await twSnapshot().catch(() => null);
+    if (j?.files?.[name] && Date.now() - j.t < 30 * 60e3) buf = b64buf(j.files[name]); // 30 分鐘內的代抓資料
+  }
+  if (!buf) {
+    const up = await tpFetch(url);
+    if (!up.ok) throw new Error(`來源回應 ${up.status}`);
+    buf = await up.arrayBuffer();
+  }
   const type = name.endsWith('.json') ? 'application/json' : 'text/csv';
   // 台電即時資料是 UTF-8；部分開放資料 CSV 是 Big5。兩種都解一次，選「無法辨識字元」較少的那個。
   // （注意：用 \uFFFD 跳脫字元，不要直接寫那個符號——貼進 Cloudflare 編輯器時會被吃掉，造成每個檔案都被誤判成 Big5）
-  const buf = await up.arrayBuffer();
   const bad = (t) => (t.match(/\uFFFD/g) || []).length;
   let body = new TextDecoder('utf-8').decode(buf);
   if (bad(body) > 0) {
@@ -884,7 +921,7 @@ async function openRoute(ctx, file) {
   const hit = OPEN_FILES[file] || (kwh ? [`d007025/dist_kwh_${kwh[1]}.csv`, 12 * 3600] : null);
   if (!hit) return new Response('not found', { status: 404, headers: CORS });
   return cached(ctx, `open-${file}`, hit[1], async () => {
-    const r = await fetch(OPEN + hit[0], { headers: UA });
+    const r = await tpFetch(OPEN + hit[0]);
     if (!r.ok) throw new Error(`台電回應 ${r.status}`);
     return new Response(r.body, { headers: { 'Content-Type': file.endsWith('.zip') ? 'application/zip' : 'text/csv' } });
   });
@@ -933,7 +970,7 @@ async function typhoonCounty(gid) {
 async function outageDaily(env) {
   const today = twDate();
   if (await env.NOTIFY.get(`outage:done:${today}`)) return;
-  const r = await fetch(OPEN + 'd077004/001.zip', { headers: UA });
+  const r = await tpFetch(OPEN + 'd077004/001.zip');
   if (!r.ok) throw new Error(`台電回應 ${r.status}`);
   const zip = new Uint8Array(await r.arrayBuffer());
   await env.NOTIFY.put(`outage:raw:${today}`, zip); // 不設期限：長期累積成歷史
