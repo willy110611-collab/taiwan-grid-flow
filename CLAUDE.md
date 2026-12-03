@@ -48,6 +48,8 @@ Durable Object `PRESENCE`→`Presence`（SQLite）已建立，migration tag 已�
 ## 目前待辦
 - 本週 11/4–11/8 除維護外不處理其他事項（使用者指定）。
 - 省 token：2026-11-05 已把 CLAUDE.md 從約 2.7 萬字縮到約 1 萬字（細節搬到 docs/紀錄.md）；舊的長對話（10/24 起，約 11.2 億 token）應結束，之後一件事開一個新對話。
+### 進行中：台電擋海外（2026-11-27 起）
+- 中繼站向台電抓資料回 403（service.taipower 逾時），台灣網路正常 → 網站顯示模擬畫面。對策：台灣代抓站 `tools/tw-proxy`（Cloud Run functions，asia-east1，進入點 `tw`，環境變數 `KEY`，最多 1 個執行個體，預算 1 美元警報）。中繼站 v8.17 已部署（2026-12-03）：設了 `TW_PROXY`（代抓站網址，Secret）與 `TW_PROXY_KEY`（已設）後，排程每 10 分鐘 `?all=1` 存 KV `tw:all`，即時檔從 KV 給、開放資料經 `?u=` 轉送。**等使用者在 Google Cloud 部署代抓站並給網址** → 設 Secret `TW_PROXY` → 實測 → 加「超過預算自動關閉計費」。v8.16：LINE 通知降頻（停更、健康檢查失敗 24 小時一則）。
 ### 需要使用者決定
 - **知識題時事題**：v0.8.76（2026-11-17）已加 111 題（k100–k217，含時事 k190–k217）；子助手環境連不到外站，出處網址是用搜尋摘要確認、未實際打開 → 待使用者在台灣網路抽查（特別是 d_udnPeak、d_eaDemand、d_moeaWind、d_moeaLng3、a_ 的 tpcjournal/2186）。之後持續加時事題。原需求（2026-11-04 使用者提出）：題庫偶爾加入和近期新聞、熱門話題有關的題目（例：電價調整、核電公投／再運轉進度、創用電新高、颱風停電、能源政策），一樣要有確切出處（新聞＋官方來源），`since` 填加入日期；時效性題目可在題目或說明寫明「截至某年某月」。
 - **網站錯誤「sw.js load failed」**（2026-11-04 LINE 錯誤通知，v0.8.73 手機 promise 3 次）：已查到原因、尚未修：`src/update.js` `applyUpdate()` 裡 `(await getRegistration())?.upd…（詳見 docs/紀錄.md）
