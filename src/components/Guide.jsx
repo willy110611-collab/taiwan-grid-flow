@@ -213,7 +213,7 @@ export function Welcome({ home, setHome, station, ready, blocked, onShow }) {
 export function DataIssue({ snapshot, air, onOpen }) {
   const t = useT();
   const bad = [
-    ...(snapshot?.diag || []).filter((d) => !d.ok).map((d) => d.name),
+    ...(snapshot?.diag || []).filter((d) => !d.ok && !d.optional).map((d) => d.name),
     ...(air && !air.loading && air.error ? ['空品'] : [])
   ];
   if (!snapshot || (snapshot.cached && !snapshot.stale) || !bad.length) return null;

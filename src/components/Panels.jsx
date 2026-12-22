@@ -271,8 +271,8 @@ export function InfoPanel({ snapshot, air, sun, onClose, initialTab, power = 'au
           <dl>
             <dt>{tx('各機組發電量', 'Unit output')}</dt>
             <dd>
-              {tx('台灣電力公司「今日電力資訊」公開資料，每 10 分鐘更新：各機組發電量、各區發電／用電、今日燃料別發電曲線、今日區域用電曲線、供電狀況（備轉容量率與燈號）。',
-                'Taipower “Today’s Power Information” open data, updated every 10 minutes: output of each unit, generation/demand by region, today’s generation by fuel, today’s regional demand curve, and supply status (operating reserve and signal). ')}
+              {tx('台灣電力公司官方開放資料，每 10 分鐘更新：各機組發電量、供電狀況（目前用電、備轉容量率與燈號）。燃料別發電曲線由本站依各機組發電量累積；各區發電／用電台電未開放，為推估值。',
+                'Taipower official open data, updated every 10 minutes: output of each unit and supply status (current demand, operating reserve and signal). Generation-by-fuel curves are collected by this site from unit output; regional generation/demand is not published as open data and is estimated. ')}
               <a href={APP.taipowerPage} target="_blank" rel="noreferrer">{tx('台電原始頁面 ↗', 'Taipower source page ↗')}</a>
             </dd>
             <dt>{tx('電廠座標與機組對應', 'Plant locations & unit mapping')}</dt>
@@ -342,7 +342,7 @@ export function InfoPanel({ snapshot, air, sun, onClose, initialTab, power = 'au
                     <li key={d.name} className={d.ok ? (ago != null && ago > 40 && !/昨日|預測/.test(d.name) ? 'stale' : 'ok') : 'fail'}>
                       <span className={`dot ${d.ok ? 'live' : 'sim'}`} />
                       <b>{t(d.name)}</b>
-                      <small>{d.ok ? `${t('正常')}${srcLabel(d.url)}${ago != null && !/昨日|預測/.test(d.name) ? ` · ${agoLabel(ago)}` : ''}` : d.tries?.length ? tx('暫時讀不到，通常幾分鐘內恢復', 'Temporarily unavailable; usually back within minutes') : tx('未嘗試', 'not tried')}</small>
+                      <small>{d.ok ? `${t('正常')}${srcLabel(d.url)}${ago != null && !/昨日|預測/.test(d.name) ? ` · ${agoLabel(ago)}` : ''}` : d.optional === 'est' ? tx('台電未開放此資料，畫面以推估顯示', 'Not in Taipower open data; estimated on screen') : d.optional === 'acc' ? tx('累積中，滿一天後完整顯示', 'Being collected; complete after a full day') : d.tries?.length ? tx('暫時讀不到，通常幾分鐘內恢復', 'Temporarily unavailable; usually back within minutes') : tx('未嘗試', 'not tried')}</small>
                     </li>
                   );
                 })}

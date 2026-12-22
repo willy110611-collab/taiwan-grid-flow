@@ -44,13 +44,14 @@ function checkedForecast(text) {
   return rows;
 }
 const R = APP.relayUrl;
+// optional：2026-12 起台電官方開放資料沒有這幾份（各區改推估、曲線由中繼站自行累積），缺了不算故障，只在「連線診斷」列出原因
 const FILES = {
   genary:    { name: '各機組發電量', urls: [`${R}/genary.json`, './data/genary.json', `${TP}/genary.json`, `${TP}/genary.txt`], parse: checkedGenary },
-  areas:     { name: '各區發電/用電', urls: [`${R}/genloadareaperc.csv`, './data/genloadareaperc.csv', `${TP}/genloadareaperc.csv`], parse: parseGenLoadAreas },
+  areas:     { name: '各區發電/用電', urls: [`${R}/genloadareaperc.csv`, './data/genloadareaperc.csv', `${TP}/genloadareaperc.csv`], parse: parseGenLoadAreas, optional: 'est' },
   para:      { name: '供電狀況', urls: [`${R}/loadpara.json`, './data/loadpara.json', `${TP}/loadpara.json`], parse: parseLoadPara },
-  fuelCurve: { name: '今日燃料別曲線', urls: [`${R}/loadfueltype.csv`, './data/loadfueltype.csv', `${TP}/loadfueltype.csv`], parse: parseFuelCurve, ms: 9000 },
-  areaCurve: { name: '今日區域用電曲線', urls: [`${R}/loadareas.csv`, './data/loadareas.csv', `${TP}/loadareas.csv`], parse: parseLoadAreasCurve, ms: 9000 },
-  yFuel:     { name: '昨日燃料別曲線', urls: [`${R}/loadfueltype_1.csv`, './data/loadfueltype_1.csv', `${TP}/loadfueltype_1.csv`], parse: parseYesterday, ms: 9000 },
+  fuelCurve: { name: '今日燃料別曲線', urls: [`${R}/loadfueltype.csv`, './data/loadfueltype.csv', `${TP}/loadfueltype.csv`], parse: parseFuelCurve, ms: 9000, optional: 'acc' },
+  areaCurve: { name: '今日區域用電曲線', urls: [`${R}/loadareas.csv`, './data/loadareas.csv', `${TP}/loadareas.csv`], parse: parseLoadAreasCurve, ms: 9000, optional: 'est' },
+  yFuel:     { name: '昨日燃料別曲線', urls: [`${R}/loadfueltype_1.csv`, './data/loadfueltype_1.csv', `${TP}/loadfueltype_1.csv`], parse: parseYesterday, ms: 9000, optional: 'acc' },
   forecast:  { name: '未來供電預測', urls: [`${R}/forecast.csv`, './data/forecast.csv'], parse: checkedForecast, ms: 9000 }
 };
 /** 昨日曲線：要是「完整的一天」才用（台電換日前後偶爾只有半天或空檔）→ 不完整就當作讀取失敗、改試下一個來源 */
@@ -101,7 +102,7 @@ async function fetchFile(key) {
       tries.push({ url, ok: false, msg: err.message });
     }
   }
-  return { data: null, diag: { name: f.name, ok: false, tries } };
+  return { data: null, diag: { name: f.name, ok: false, optional: f.optional, tries } };
 }
 
 /* ───────── 中繼站 /bundle.json：一次給齊＋同時在線人數 ───────── */

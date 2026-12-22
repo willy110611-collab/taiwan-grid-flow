@@ -59,7 +59,7 @@ export default function Hud({ snapshot, ui, waterUi, setUi, highlights, daylight
   const [lang, setLang] = useLang();
   const charge = (snapshot?.charging?.pump || 0) + (snapshot?.charging?.battery || 0);
   const upd = useUpdate();
-  const hasIssue = (snapshot?.diag || []).some((d) => !d.ok);
+  const hasIssue = (snapshot?.diag || []).some((d) => !d.ok && !d.optional);
   const quizOn = APP.quiz || /[?&]quiz=1\b/.test(location.search);
   const qz = useQuiz();
   const quizNew = quizOn && hasNewWeek(qz); // 本週題目還沒看過：「更多」與選單項目亮小點（不推播）
