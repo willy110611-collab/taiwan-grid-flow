@@ -1,5 +1,6 @@
 // ─────────────────────────────────────────────────────────────
 //  台灣脈動 — Cloudflare Worker 中繼站 v8.17
+//  v8.18：www.taipower.com.tw 擋海外，但官方開放資料 service.taipower.com.tw 可讀 → 各機組即時（d006001）、今日電力資訊（d006020）改讀開放資料並轉成原格式；今日／昨日燃料別曲線由排程每 10 分鐘累積在 KV（curve:日期）。各區發電／用電沒有開放資料來源 → 不提供（網頁改推估）。不需要代抓站
 //  v8.17：台電 2026-11-27 起擋海外／Cloudflare → 設定 TW_PROXY（台灣 Cloud Run 代抓站網址）與 TW_PROXY_KEY 後，排程每 10 分鐘經代抓站一次抓 7 份即時資料存 KV tw:all，網頁請求從 KV 給；開放資料經代抓站單檔轉送。沒設定時照舊直連
 //  v8.16：LINE 通知降頻：資料停更同類 24 小時一則（原 6 小時）、健康檢查失敗（site／data 共用）24 小時一則（原各 3 小時）
 //  v8.15：知識題新題通知（App 通知 quiz，未設定視為開）：每週一、週四 07:00 發一次（KV 日期:pquiz），附本季第一名；點了打開知識題
@@ -118,6 +119,7 @@ export default {
     ENV = env;
     if (!env.NOTIFY) return;
     await twRefresh(env).catch((e) => console.log('twRefresh', e.message)); // v8.17：經台灣代抓站更新即時資料
+    if (!twOn()) await curveTick(env).catch((e) => console.log('curveTick', e.message)); // v8.18：累積燃料別曲線
     await watchdog(env); // 資料停更檢查（全天，不受 07–22 限制）
     const hour = new Date(Date.now() + 8 * 3600e3).getUTCHours();
     if (hour === 18) await outageDaily(env).catch(() => {}); // 計畫停電：存檔＋前 3 天／前 1 天提醒（台電 17 時更新）
@@ -481,7 +483,7 @@ async function handleEvent(env, ev) {
 const CURVE_COLS = ['gas', 'gas', 'coal', 'coal', 'cogen', 'oil', 'solar', 'wind', 'hydro', 'storage', 'otherRe', null];
 const CO2 = { coal: 0.92, gas: 0.39, oil: 0.78, cogen: 0.70 };
 async function lowCarbonWindow() {
-  const t = await (await fetch(TP + 'loadfueltype_1.csv', { headers: UA })).text();
+  const t = await liveText('loadfueltype_1.csv');
   const pts = [];
   for (const l of t.replace(/^\uFEFF/, '').trim().split(/\r?\n/)) {
     const c = l.split(',').map((x) => parseFloat(x));
@@ -505,7 +507,7 @@ async function lowCarbonWindow() {
 const AQI_EN = { 良好: 'good', 普通: 'moderate', 對敏感族群不健康: 'unhealthy for sensitive groups', 對所有族群不健康: 'unhealthy', 非常不健康: 'very unhealthy', 危害: 'hazardous' };
 
 async function supplyNow() {
-  const para = await (await fetch(TP + 'loadpara.json', { headers: UA })).json().catch(() => null);
+  const para = await liveText('loadpara.json').then(JSON.parse).catch(() => null);
   const rec = para?.records?.find((r) => r.fore_peak_resv_rate) || null;
   if (!rec) return null;
   const rate = parseFloat(rec.fore_peak_resv_rate);
@@ -562,7 +564,58 @@ async function twSnapshot() {
 }
 const b64buf = (b) => Uint8Array.from(atob(b), (c) => c.charCodeAt(0)).buffer;
 
+/* ───────── v8.18：官方開放資料 → 網頁原本的格式 ───────── */
+const openText = async (path) => {
+  const r = await fetch(`https://service.taipower.com.tw/data/opendata/apply/file/${path}`, { headers: UA, signal: AbortSignal.timeout(20000) });
+  if (!r.ok) throw new Error(`開放資料回應 ${r.status}`);
+  return (await r.text()).replace(/^\uFEFF/, '');
+};
+/** d006001 各機組發電量即時資訊 → genary 格式（{'': 時間, aaData: [[類型, 細類, 機組, 容量, 淨發電, 比, 備註]]}） */
+async function openGenary() {
+  const j = JSON.parse(await openText('d006001/001.json'));
+  const aaData = (j.aaData || []).map((r) => {
+    const type = String(r['機組類型'] || '').replace(/<[^>]*>/g, ''), unit = String(r['機組名稱'] || '');
+    const sub = !/儲能/.test(type) || /小計/.test(unit) ? type : /電池/.test(unit) ? '電池(Battery)' : '抽蓄水力(Pumped Hydro)';
+    return [type, sub, unit, r['裝置容量(MW)'], r['淨發電量(MW)'], r['淨發電量/裝置容量比(%)'], String(r['備註'] || '').trim()];
+  });
+  if (aaData.length < 40 || !j.DateTime) throw new Error('開放資料格式不符（d006001）');
+  return { '': String(j.DateTime).replace('T', ' ').slice(0, 16), aaData };
+}
+/** 一筆燃料別加總（萬瓩），欄位順序同台電 loadfueltype.csv：燃氣,民營燃氣,燃煤,民營燃煤,汽電共生,燃料油,太陽能,風力,水力,儲能,其它再生,儲能負載（有核能時加在最前面） */
+const CURVE_TYPES = [/^燃氣/, /^民營.*燃氣/, /^燃煤/, /^民營.*燃煤/, /^汽電/, /^(燃料油|燃油|輕油)/, /^太陽/, /^風力/, /^水力/, /^儲能(?!負載)/, /^其它再生/, /^儲能負載/];
+function curveRow(g) {
+  const sum = (re) => g.aaData.reduce((a, r) => (re.test(r[0]) && !/小計/.test(r[2]) ? a + (parseFloat(String(r[4]).replace(/,/g, '')) || 0) : a), 0);
+  const cols = g.aaData.some((r) => /^核能/.test(r[0])) ? [/^核能/, ...CURVE_TYPES] : CURVE_TYPES;
+  return cols.map((re) => (sum(re) / 10).toFixed(1));
+}
+const dayBefore = (d) => new Date(Date.parse(`${d}T00:00:00Z`) - 86400e3).toISOString().slice(0, 10);
+/** 排程：把這 10 分鐘的燃料別加總接到當天曲線（同一時間不重複寫；00:00 算前一天的 24:00） */
+async function curveTick(env) {
+  const g = await openGenary();
+  let day = g[''].slice(0, 10), hm = g[''].slice(11, 16);
+  if (hm === '00:00') { day = dayBefore(day); hm = '24:00'; }
+  const key = `curve:${day}`;
+  const old = (await env.NOTIFY.get(key)) || '';
+  if (old.split('\n').some((l) => l.startsWith(`${hm},`))) return;
+  await env.NOTIFY.put(key, `${old}${old ? '\n' : ''}${hm},${curveRow(g).join(',')}`, { expirationTtl: 3 * 86400 });
+}
+/** 即時檔 → 開放資料版本 */
+async function openLive(name) {
+  if (name === 'genary.json') return JSON.stringify(await openGenary());
+  if (name === 'loadpara.json') return openText('d006020/001.json');
+  if (name === 'loadfueltype.csv' || name === 'loadfueltype_1.csv') {
+    const day = name === 'loadfueltype.csv' ? twDate() : dayBefore(twDate());
+    const t = await ENV?.NOTIFY?.get(`curve:${day}`);
+    if (!t) throw new Error('曲線累積中');
+    return t;
+  }
+  throw new Error('台電未提供開放資料'); // genloadareaperc.csv、loadareas.csv
+}
+/** 中繼站內部（排程、LINE）用：取即時檔文字 */
+const liveText = async (name) => (await (await upstream(TP + name, name)).text()).replace(/^\uFEFF/, '');
+
 async function upstream(url, name) {
+  if (!twOn() && url === TP + name) return new Response(await openLive(name), { headers: { 'Content-Type': `${name.endsWith('.json') ? 'application/json' : 'text/csv'}; charset=utf-8` } });
   let buf = null;
   if (twOn() && (url === FORECAST || url === TP + name)) {
     const j = await twSnapshot().catch(() => null);
@@ -636,7 +689,7 @@ async function watchdog(env) {
   const issues = [];
   try {
     // v8：偶發的連線錯誤（例如 Cloudflare 1016）先等 5 秒重試一次
-    const getG = async () => JSON.parse((await (await fetch(`${TP}genary.json?_=${Date.now()}`, { headers: UA })).text()).replace(/^\uFEFF/, ''));
+    const getG = async () => JSON.parse(await liveText('genary.json'));
     const g = await getG().catch(async () => { await new Promise((r) => setTimeout(r, 5000)); return getG(); });
     const ts = String(g[''] || g.timestamp || '').replace(/\//g, '-');
     const age = ts ? (Date.now() - new Date(ts.replace(' ', 'T') + '+08:00').getTime()) / 60e3 : Infinity;
@@ -745,7 +798,7 @@ async function cached(ctx, name, ttl, make) {
 /* ───────── v6：資料格式檢查（台電大幅調整時提醒管理者更新程式）─────────
  *  只檢查「結構」：欄位數、數字欄位、筆數；回傳問題描述，正常回傳 null */
 async function formatCheck() {
-  const get = async (f) => (await fetch(`${TP}${f}?_=${Date.now()}`, { headers: UA })).text();
+  const get = liveText;
   try {
     const g = JSON.parse((await get('genary.json')).replace(/^\uFEFF/, ''));
     const rows = g.aaData;
